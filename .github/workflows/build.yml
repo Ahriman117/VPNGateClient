@@ -41,7 +41,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
       - name: Build
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q swig
