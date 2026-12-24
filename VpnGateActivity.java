@@ -24,7 +24,9 @@ public class VpnGateActivity extends Activity implements VpnStatus.StateListener
     TextView status;
     String pending;
     SharedPreferences prefs;
-    Button power;
+    Power power;
+    android.app.Dialog servers;
+    Button bypass;
     final android.os.Handler timer = new android.os.Handler(android.os.Looper.getMainLooper());
     final List<String> configs = new ArrayList<>();
     int next;
@@ -38,20 +40,14 @@ public class VpnGateActivity extends Activity implements VpnStatus.StateListener
     void stopAuto(String text) {
         auto = false;
         timer.removeCallbacksAndMessages(null);
-        power.setText("⏻\nاتصال خودکار");
+        if (power.state == 1) power.set(0, "اتصال خودکار");
         if (text != null) status.setText(text);
     }
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("vpngate", 0);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(1);
-        root.setBackgroundColor(BG);
-        root.setOnApplyWindowInsetsListener((v, in) -> {
-            v.setPadding(32, in.getSystemWindowInsetTop() + 24, 32, in.getSystemWindowInsetBottom() + 16);
-            return in;
-        });
+        LinearLayout root = page();
         getWindow().setNavigationBarColor(BG);
         if (android.os.Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
         TextView title = label("CYBER//GATE", 30, CYAN);
@@ -60,38 +56,146 @@ public class VpnGateActivity extends Activity implements VpnStatus.StateListener
         title.setLetterSpacing(0.15f);
         title.setShadowLayer(24, 0, 0, CYAN);
         root.addView(title);
-        power = button("⏻\nاتصال خودکار", CYAN, v -> {
-            if (auto) { stopAuto("متوقف شد"); disconnect(); return; }
+        power = new Power(this);
+        power.setOnClickListener(v -> {
+            if (auto || power.state != 0) { stopAuto("متوقف شد"); disconnect(); return; }
             auto = true;
             next = 0;
-            power.setText("■\nتوقف");
+            power.set(1, "توقف");
             tryNext.run();
         });
-        power.setTextSize(20);
-        GradientDrawable ring = new GradientDrawable();
-        ring.setShape(GradientDrawable.OVAL);
-        ring.setColor(CARD);
-        ring.setStroke(12, PINK);
-        power.setBackground(ring);
-        int size = (int) (160 * getResources().getDisplayMetrics().density);
+        int size = (int) (240 * getResources().getDisplayMetrics().density);
         LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(size, size);
         pp.gravity = 1;
-        pp.setMargins(0, 24, 0, 24);
         root.addView(power, pp);
         status = label("آماده", 16, PINK);
         status.setGravity(17);
         root.addView(status);
-        root.addView(button("قطع اتصال", PINK, v -> { stopAuto(null); disconnect(); }));
-        root.addView(button("⟳ به‌روزرسانی سرورها", CYAN, v -> load()));
+        root.addView(button("☰  لیست سرورها", CYAN, v -> servers.show()));
+        bypass = button("", PINK, v -> chooseApps());
+        root.addView(bypass);
+        countBypass();
+        LinearLayout page = page();
+        page.addView(button("⟳ به‌روزرسانی سرورها", CYAN, v -> load()));
         ScrollView sv = new ScrollView(this);
         list = new LinearLayout(this);
         list.setOrientation(1);
+        list.setLayoutAnimation(new android.view.animation.LayoutAnimationController(
+                android.view.animation.AnimationUtils.loadAnimation(this, android.R.anim.slide_in_left), 0.12f));
         sv.addView(list);
-        root.addView(sv);
+        page.addView(sv);
+        servers = new android.app.Dialog(this, android.R.style.Theme_Material_NoActionBar);
+        servers.setContentView(page);
+        servers.setOnShowListener(d -> list.startLayoutAnimation());
+        for (int k = 0; k < root.getChildCount(); k++) {
+            View c = root.getChildAt(k);
+            c.setAlpha(0);
+            c.setTranslationY(80);
+            c.animate().alpha(1).translationY(0).setStartDelay(k * 120L).setDuration(450);
+        }
         setContentView(root);
         VpnStatus.addStateListener(this);
         show(prefs.getString("csv", ""));
         load();
+    }
+
+    LinearLayout page() {
+        LinearLayout x = new LinearLayout(this);
+        x.setOrientation(1);
+        x.setBackgroundColor(BG);
+        x.setOnApplyWindowInsetsListener((v, in) -> {
+            v.setPadding(32, in.getSystemWindowInsetTop() + 24, 32, in.getSystemWindowInsetBottom() + 16);
+            return in;
+        });
+        return x;
+    }
+
+    void countBypass() {
+        int n = prefs.getStringSet("bypass", new HashSet<>()).size();
+        bypass.setText("⇄  برنامه‌های خارج از تونل (" + n + ")");
+    }
+
+    static boolean iranian(String pkg, String name) {
+        if (pkg.startsWith("ir.") || pkg.contains(".ir.")) return true;
+        for (String k : new String[]{"cab.snapp", "com.digikala", "com.farsitel.bazaar", "app.rbmain.a",
+                "com.samanpr", "com.myirancell", "com.adpdigital", "com.sheypoor", "com.aparat", "com.tosan"})
+            if (pkg.startsWith(k)) return true;
+        return name.matches(".*[\\u0600-\\u06FF].*");
+    }
+
+    void chooseApps() {
+        android.content.pm.PackageManager pm = getPackageManager();
+        Set<String> saved = prefs.getStringSet("bypass", new HashSet<>());
+        List<String[]> apps = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        for (android.content.pm.ResolveInfo r : pm.queryIntentActivities(launcher, 0)) {
+            android.content.pm.ApplicationInfo a = r.activityInfo.applicationInfo;
+            if (a.packageName.equals(getPackageName()) || !seen.add(a.packageName)) continue;
+            String name = a.loadLabel(pm).toString();
+            boolean ir = (a.flags & 1) == 0 && iranian(a.packageName, name);
+            apps.add(new String[]{a.packageName, name, ir ? "1" : "0"});
+        }
+        apps.sort((x, y) -> x[2].equals(y[2]) ? x[1].compareToIgnoreCase(y[1]) : y[2].compareTo(x[2]));
+        String[] names = new String[apps.size()];
+        boolean[] on = new boolean[apps.size()];
+        for (int k = 0; k < names.length; k++) {
+            String[] a = apps.get(k);
+            names[k] = a[1] + (a[2].equals("1") ? "  🇮🇷" : "");
+            on[k] = saved.contains(a[0]);
+        }
+        android.app.AlertDialog d = new android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("بدون VPN کار کنند")
+                .setMultiChoiceItems(names, on, (x, k, v) -> on[k] = v)
+                .setNeutralButton("انتخاب ایرانی‌ها", null)
+                .setPositiveButton("ذخیره", (x, w) -> {
+                    Set<String> out = new HashSet<>();
+                    for (int k = 0; k < on.length; k++) if (on[k]) out.add(apps.get(k)[0]);
+                    prefs.edit().putStringSet("bypass", out).apply();
+                    countBypass();
+                    status.setText("از اتصال بعدی اعمال می‌شود");
+                }).show();
+        d.getButton(-3).setOnClickListener(v -> {
+            for (int k = 0; k < on.length; k++)
+                if (apps.get(k)[2].equals("1")) { on[k] = true; d.getListView().setItemChecked(k, true); }
+        });
+    }
+
+    static class Power extends View {
+        int state;
+        String text = "اتصال خودکار";
+        final android.graphics.Paint paint = new android.graphics.Paint(1);
+        Power(android.content.Context c) { super(c); }
+        void set(int s, String t) { state = s; text = t; invalidate(); }
+
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            float m = getWidth() / 2f, r = m * 0.68f;
+            float t = android.os.SystemClock.uptimeMillis() % 2000 / 2000f;
+            int color = state == 2 ? 0xFF39FF88 : state == 1 ? CYAN : PINK;
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setColor(color);
+            for (int k = 0; k < 2; k++) {
+                float q = (t + k / 2f) % 1;
+                paint.setStrokeWidth(5);
+                paint.setAlpha((int) (140 * (1 - q)));
+                c.drawCircle(m, m, r + (m - r - 5) * q, paint);
+            }
+            paint.setAlpha(255);
+            paint.setStrokeWidth(12);
+            if (state == 1) {
+                for (int k = 0; k < 3; k++)
+                    c.drawArc(m - r, m - r, m + r, m + r, t * 360 + k * 120, 70, false, paint);
+            } else c.drawCircle(m, m, r, paint);
+            float i = r * 0.22f, y = m - r * 0.2f;
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            c.drawArc(m - i, y - i, m + i, y + i, -60, 300, false, paint);
+            c.drawLine(m, y - i * 1.35f, m, y - i * 0.2f, paint);
+            paint.setStyle(android.graphics.Paint.Style.FILL);
+            paint.setTextAlign(android.graphics.Paint.Align.CENTER);
+            paint.setTextSize(r * 0.18f);
+            c.drawText(text, m, m + r * 0.45f, paint);
+            postInvalidateOnAnimation();
+        }
     }
 
     void disconnect() {
@@ -188,7 +292,7 @@ public class VpnGateActivity extends Activity implements VpnStatus.StateListener
                 long mbps = Long.parseLong(f[4]) / 1000000;
                 String name = "◢ " + f[5] + "  [" + (tcp ? "TCP" : "UDP") + "]\n" + f[1]
                         + "\n⚡ " + mbps + " Mbps   ◷ " + f[3] + " ms   👤 " + f[7];
-                list.addView(button(name, tcp ? CYAN : 0xFFB9A7FF, v -> { stopAuto(null); connect(cfg); }));
+                list.addView(button(name, tcp ? CYAN : 0xFFB9A7FF, v -> { stopAuto(null); servers.dismiss(); power.set(1, "توقف"); connect(cfg); }));
             } catch (Exception ignored) {}
         }
         configs.addAll(udp);
@@ -215,6 +319,8 @@ public class VpnGateActivity extends Activity implements VpnStatus.StateListener
             p.mName = "VPN Gate";
             p.mUsername = "vpn";
             p.mPassword = "vpn";
+            p.mAllowedAppsVpn = new HashSet<>(prefs.getStringSet("bypass", new HashSet<>()));
+            p.mAllowedAppsVpnAreDisallowed = true;
             ProfileManager.setTemporaryProfile(this, p);
             VPNLaunchHelper.startOpenVpn(p, getBaseContext(), "vpngate", true);
             timer.removeCallbacksAndMessages(null);
@@ -226,8 +332,15 @@ public class VpnGateActivity extends Activity implements VpnStatus.StateListener
 
     @Override public void updateState(String state, String msg, int res, ConnectionStatus level, Intent i) {
         runOnUiThread(() -> {
-            if (level == ConnectionStatus.LEVEL_CONNECTED) stopAuto("متصل شد ✓");
-            else status.setText((auto ? "سرور " + next + " • " : "وضعیت: ") + state);
+            if (level == ConnectionStatus.LEVEL_CONNECTED) {
+                stopAuto("متصل شد ✓");
+                power.set(2, "قطع اتصال");
+                return;
+            }
+            if (level == ConnectionStatus.LEVEL_NOTCONNECTED || level == ConnectionStatus.LEVEL_AUTH_FAILED) {
+                if (!auto) power.set(0, "اتصال خودکار");
+            } else power.set(1, "توقف");
+            status.setText((auto ? "سرور " + next + " • " : "وضعیت: ") + state);
         });
     }
 
