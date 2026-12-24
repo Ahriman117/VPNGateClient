@@ -1,0 +1,54 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get OpenVPN engine
+        run: |
+          git init -q engine && cd engine
+          git remote add origin https://github.com/schwabe/ics-openvpn
+          git fetch -q --depth 1 origin 69f3336676a710d048845df11fddc67ced58645a
+          git checkout -q FETCH_HEAD
+          git submodule update -q --init --recursive --depth 1
+      - name: Add VPN Gate screen
+        run: |
+          cp VpnGateActivity.java engine/main/src/ui/java/de/blinkt/openvpn/activities/
+          python3 - <<'PY'
+          import re
+          def edit(path, old, new):
+              s = open(path).read()
+              assert old in s, old
+              open(path, 'w').write(s.replace(old, new, 1))
+          m = 'engine/main/src/ui/AndroidManifest.xml'
+          s = open(m).read()
+          s = re.sub(r'\s*<category android:name="android.intent.category.(LEANBACK_)?LAUNCHER"\s*/>', '', s)
+          s = re.sub(r'(<application\b[^>]*>)', r'''\1
+                  <activity android:name=".activities.VpnGateActivity" android:exported="true"
+                      android:label="Cyber Gate" android:theme="@android:style/Theme.Material.NoActionBar">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>''', s, count=1)
+          open(m, 'w').write(s)
+          edit('engine/main/src/main/AndroidManifest.xml', '<application', '<application android:usesCleartextTraffic="true"')
+          edit('engine/main/build.gradle.kts', 'versionName = "0.7.69"',
+               'versionName = "0.7.69"\n        applicationId = "com.persianverse.cybergate"\n        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }')
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: android-actions/setup-android@v3
+      - name: Build
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q swig
+          cd engine
+          chmod +x gradlew
+          ./gradlew assembleUiOvpn2Debug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: engine/main/build/outputs/apk/**/*.apk
